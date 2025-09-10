@@ -467,6 +467,11 @@ async def get_game_history(player_id: str, limit: int = 20):
         ]
     }).sort("created_at", -1).limit(limit).to_list(length=limit)
     
+    # Convert ObjectId to string for JSON serialization
+    for game in history:
+        if '_id' in game:
+            game['_id'] = str(game['_id'])
+    
     return history
 
 @api_router.post("/save-game")
