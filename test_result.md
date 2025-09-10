@@ -120,12 +120,84 @@ backend:
         agent: "testing"
         comment: "COMPREHENSIVE TESTING COMPLETED: ✅ API Health Check working ✅ AI Move endpoint working with all difficulties (easy/medium/hard), handles nearly full boards, winning opportunities, and blocking scenarios correctly ✅ Move validation working - validates moves, rejects invalid moves, detects horizontal wins ✅ Statistics endpoints working - can create, update, and retrieve player stats ✅ Game history endpoints working - can save and retrieve game history for local/AI/online modes. Fixed MongoDB ObjectId serialization issues. Minor: Draw detection test failed due to flawed test case (board actually had winning condition), but logic is correct."
 
+  - task: "Polling-based multiplayer matchmaking system"
+    implemented: true
+    working: true
+    file: "server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "testing"
+        comment: "✅ POLLING MULTIPLAYER MATCHMAKING FULLY WORKING: Single player queue placement working correctly, two players get matched immediately with proper room creation, match status checking working for both players with correct room_id and opponent details. All matchmaking scenarios tested successfully."
+
+  - task: "Polling-based game room management"
+    implemented: true
+    working: true
+    file: "server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "testing"
+        comment: "✅ GAME ROOM MANAGEMENT FULLY WORKING: Room state retrieval working correctly with proper player IDs, current player tracking, and game state. Room not found scenarios handled properly with 404 responses. Room state updates correctly after moves."
+
+  - task: "Polling-based multiplayer moves and validation"
+    implemented: true
+    working: true
+    file: "server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "testing"
+        comment: "✅ MULTIPLAYER MOVES FULLY WORKING: Valid moves by correct players executed properly with turn switching, invalid moves correctly rejected (wrong turn, out of bounds), move validation working, winner detection working correctly, game completion and final state handling working perfectly."
+
+  - task: "Polling-based game state polling system"
+    implemented: true
+    working: true
+    file: "server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "testing"
+        comment: "✅ GAME STATE POLLING FULLY WORKING: Rapid successive room state requests handled successfully, game over state persists correctly, polling system handles multiple concurrent requests without issues."
+
+  - task: "Polling-based player disconnection and cleanup"
+    implemented: true
+    working: true
+    file: "server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "testing"
+        comment: "✅ PLAYER DISCONNECTION FULLY WORKING: Players can leave active games successfully, room cleanup working correctly after player disconnection, players removed from waiting queue properly, all cleanup scenarios tested and working."
+
+  - task: "Polling-based multiplayer game history"
+    implemented: true
+    working: true
+    file: "server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "testing"
+        comment: "✅ MULTIPLAYER GAME HISTORY FULLY WORKING: Completed online games automatically saved to history for both players with dual perspective, game history retrieval working for online games, proper game structure with player IDs, game mode, winner, and duration tracking."
+
   - task: "Socket.io real-time multiplayer server"
     implemented: true
     working: false
     file: "server.py"
     stuck_count: 1
-    priority: "high"
+    priority: "low"
     needs_retesting: false
     status_history:
       - working: false
@@ -134,6 +206,9 @@ backend:
       - working: false
         agent: "testing"
         comment: "CRITICAL ISSUE: Socket.io server not accessible via external URL. Backend code is correctly implemented with Socket.io ASGI app, event handlers for connect/disconnect/join_game/make_move, room management, and player matching. However, Socket.io endpoint returns 404 when accessed via https://classic-connect4.preview.emergentagent.com/socket.io/. This appears to be a Kubernetes ingress configuration issue where Socket.io traffic is not being properly routed. The backend server is correctly configured but infrastructure doesn't support Socket.io WebSocket connections."
+      - working: false
+        agent: "testing"
+        comment: "Socket.io connection still failing with 'One or more namespaces failed to connect' error. However, this is now LEGACY SYSTEM as the new polling-based multiplayer system is fully functional and working perfectly. Socket.io issues are infrastructure-related and not critical since polling system provides complete multiplayer functionality."
 
   - task: "MongoDB models and data persistence"
     implemented: true
