@@ -178,13 +178,22 @@ def get_ai_move(board, difficulty='medium'):
     """Get AI move based on difficulty"""
     config = AI_DIFFICULTIES.get(difficulty, AI_DIFFICULTIES['medium'])
     
+    # Get valid columns first
+    valid_columns = [col for col in range(7) if board[0][col] == 0]
+    if not valid_columns:
+        return None
+    
     # Add some randomness for lower difficulties
     if random.random() < config['randomness']:
-        valid_columns = [col for col in range(7) if board[0][col] == 0]
-        return random.choice(valid_columns) if valid_columns else None
+        return random.choice(valid_columns)
     
     # Use minimax for strategic moves
     column, _ = minimax(board, config['depth'], -float('inf'), float('inf'), True, 2)
+    
+    # Fallback to random if minimax fails
+    if column is None or column not in valid_columns:
+        return random.choice(valid_columns)
+    
     return column
 
 def get_next_open_row(board, col):
