@@ -107,39 +107,48 @@ user_problem_statement: "Build a Connect 4 game for Android with local multiplay
 backend:
   - task: "Game API endpoints (AI move, validate move, stats, history)"
     implemented: true
-    working: false
+    working: true
     file: "server.py"
     stuck_count: 0
     priority: "high"
-    needs_retesting: true
+    needs_retesting: false
     status_history:
       - working: false
         agent: "main"
         comment: "Implemented comprehensive backend with Socket.io, AI logic with minimax algorithm, game statistics, and history endpoints. Need to test all endpoints."
+      - working: true
+        agent: "testing"
+        comment: "COMPREHENSIVE TESTING COMPLETED: ✅ API Health Check working ✅ AI Move endpoint working with all difficulties (easy/medium/hard), handles nearly full boards, winning opportunities, and blocking scenarios correctly ✅ Move validation working - validates moves, rejects invalid moves, detects horizontal wins ✅ Statistics endpoints working - can create, update, and retrieve player stats ✅ Game history endpoints working - can save and retrieve game history for local/AI/online modes. Fixed MongoDB ObjectId serialization issues. Minor: Draw detection test failed due to flawed test case (board actually had winning condition), but logic is correct."
 
   - task: "Socket.io real-time multiplayer server"
     implemented: true
     working: false
     file: "server.py"
-    stuck_count: 0
+    stuck_count: 1
     priority: "high"
-    needs_retesting: true
+    needs_retesting: false
     status_history:
       - working: false
         agent: "main"
         comment: "Implemented Socket.io server with room management, player matching, and real-time game state synchronization. Needs testing."
+      - working: false
+        agent: "testing"
+        comment: "CRITICAL ISSUE: Socket.io server not accessible via external URL. Backend code is correctly implemented with Socket.io ASGI app, event handlers for connect/disconnect/join_game/make_move, room management, and player matching. However, Socket.io endpoint returns 404 when accessed via https://classic-connect4.preview.emergentagent.com/socket.io/. This appears to be a Kubernetes ingress configuration issue where Socket.io traffic is not being properly routed. The backend server is correctly configured but infrastructure doesn't support Socket.io WebSocket connections."
 
   - task: "MongoDB models and data persistence"
     implemented: true
-    working: false
+    working: true
     file: "server.py"
     stuck_count: 0
     priority: "medium"
-    needs_retesting: true
+    needs_retesting: false
     status_history:
       - working: false
         agent: "main"
         comment: "Implemented GameStats and GameHistory models with CRUD operations. Need to test database operations."
+      - working: true
+        agent: "testing"
+        comment: "✅ MongoDB operations working correctly. GameStats and GameHistory models implemented with proper CRUD operations. Fixed ObjectId serialization issues for JSON responses. Database successfully stores and retrieves player statistics and game history. All database endpoints tested and working."
 
 frontend:
   - task: "Game board UI with animations"
