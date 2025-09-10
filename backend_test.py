@@ -594,6 +594,443 @@ class Connect4BackendTester:
         except Exception as e:
             self.log_test("Socket.io - Overall test", False, f"Socket.io testing failed: {str(e)}")
     
+    def test_polling_multiplayer_matchmaking(self):
+        """Test 7: Polling-based Multiplayer Matchmaking"""
+        print("\n=== Testing Polling-based Multiplayer Matchmaking ===")
+        
+        # Test case 1: Single player joining queue (should get waiting status)
+        try:
+            player_data = {
+                "player_name": "TestPlayer1",
+                "player_id": "test_player_online_1"
+            }
+            response = self.session.post(f"{BACKEND_URL}/multiplayer/join", json=player_data)
+            
+            if response.status_code == 200:
+                data = response.json()
+                if data.get("status") == "waiting":
+                    self.log_test("Multiplayer Matchmaking - Single player waiting", True, f"Player correctly placed in queue at position {data.get('queue_position')}")
+                else:
+                    self.log_test("Multiplayer Matchmaking - Single player waiting", False, f"Unexpected status: {data}")
+            else:
+                self.log_test("Multiplayer Matchmaking - Single player waiting", False, f"HTTP {response.status_code}: {response.text}")
+        except Exception as e:
+            self.log_test("Multiplayer Matchmaking - Single player waiting", False, f"Error: {str(e)}")
+        
+        # Test case 2: Second player joining queue (should get matched immediately)
+        try:
+            player2_data = {
+                "player_name": "TestPlayer2", 
+                "player_id": "test_player_online_2"
+            }
+            response = self.session.post(f"{BACKEND_URL}/multiplayer/join", json=player2_data)
+            
+            if response.status_code == 200:
+                data = response.json()
+                if data.get("status") == "matched" and data.get("room_id"):
+                    self.room_id = data.get("room_id")  # Store for later tests
+                    self.log_test("Multiplayer Matchmaking - Two players matched", True, f"Players matched successfully, room_id: {self.room_id}")
+                else:
+                    self.log_test("Multiplayer Matchmaking - Two players matched", False, f"Matching failed: {data}")
+            else:
+                self.log_test("Multiplayer Matchmaking - Two players matched", False, f"HTTP {response.status_code}: {response.text}")
+        except Exception as e:
+            self.log_test("Multiplayer Matchmaking - Two players matched", False, f"Error: {str(e)}")
+        
+        # Test case 3: Check match status for first player
+        try:
+            response = self.session.get(f"{BACKEND_URL}/multiplayer/check-match/test_player_online_1")
+            
+            if response.status_code == 200:
+                data = response.json()
+                if data.get("status") == "matched" and data.get("room_id"):
+                    self.log_test("Multiplayer Matchmaking - Check match status player 1", True, f"Player 1 match status correct: {data}")
+                else:
+                    self.log_test("Multiplayer Matchmaking - Check match status player 1", False, f"Incorrect match status: {data}")
+            else:
+                self.log_test("Multiplayer Matchmaking - Check match status player 1", False, f"HTTP {response.status_code}: {response.text}")
+        except Exception as e:
+            self.log_test("Multiplayer Matchmaking - Check match status player 1", False, f"Error: {str(e)}")
+        
+        # Test case 4: Check match status for second player
+        try:
+            response = self.session.get(f"{BACKEND_URL}/multiplayer/check-match/test_player_online_2")
+            
+            if response.status_code == 200:
+                data = response.json()
+                if data.get("status") == "matched" and data.get("room_id"):
+                    self.log_test("Multiplayer Matchmaking - Check match status player 2", True, f"Player 2 match status correct: {data}")
+                else:
+                    self.log_test("Multiplayer Matchmaking - Check match status player 2", False, f"Incorrect match status: {data}")
+            else:
+                self.log_test("Multiplayer Matchmaking - Check match status player 2", False, f"HTTP {response.status_code}: {response.text}")
+        except Exception as e:
+            self.log_test("Multiplayer Matchmaking - Check match status player 2", False, f"Error: {str(e)}")
+
+    def test_polling_game_room_management(self):
+        """Test 8: Polling-based Game Room Management"""
+        print("\n=== Testing Polling-based Game Room Management ===")
+        
+        if not hasattr(self, 'room_id') or not self.room_id:
+            self.log_test("Game Room Management - Setup", False, "No room_id available from matchmaking test")
+            return
+        
+        # Test case 1: Retrieve game room state
+        try:
+            response = self.session.get(f"{BACKEND_URL}/multiplayer/room/{self.room_id}")
+            
+            if response.status_code == 200:
+                data = response.json()
+                if (data.get("player1_id") == "test_player_online_1" and 
+                    data.get("player2_id") == "test_player_online_2" and
+                    data.get("current_player") == 1 and
+                    not data.get("game_over")):
+                    self.log_test("Game Room Management - Retrieve room state", True, "Room state retrieved correctly")
+                    self.initial_room_state = data
+                else:
+                    self.log_test("Game Room Management - Retrieve room state", False, f"Incorrect room state: {data}")
+            else:
+                self.log_test("Game Room Management - Retrieve room state", False, f"HTTP {response.status_code}: {response.text}")
+        except Exception as e:
+            self.log_test("Game Room Management - Retrieve room state", False, f"Error: {str(e)}")
+        
+        # Test case 2: Room not found scenario
+        try:
+            fake_room_id = "non-existent-room-id"
+            response = self.session.get(f"{BACKEND_URL}/multiplayer/room/{fake_room_id}")
+            
+            if response.status_code == 404:
+                self.log_test("Game Room Management - Room not found", True, "Non-existent room correctly returns 404")
+            else:
+                self.log_test("Game Room Management - Room not found", False, f"Expected 404, got {response.status_code}")
+        except Exception as e:
+            self.log_test("Game Room Management - Room not found", False, f"Error: {str(e)}")
+
+    def test_polling_multiplayer_moves(self):
+        """Test 9: Polling-based Multiplayer Moves"""
+        print("\n=== Testing Polling-based Multiplayer Moves ===")
+        
+        if not hasattr(self, 'room_id') or not self.room_id:
+            self.log_test("Multiplayer Moves - Setup", False, "No room_id available from matchmaking test")
+            return
+        
+        # Test case 1: Valid move by correct player (player 1's turn)
+        try:
+            move_data = {
+                "room_id": self.room_id,
+                "player_id": "test_player_online_1",
+                "column": 3
+            }
+            response = self.session.post(f"{BACKEND_URL}/multiplayer/move", json=move_data)
+            
+            if response.status_code == 200:
+                data = response.json()
+                if (data.get("success") and 
+                    data.get("game_state", {}).get("current_player") == 2 and
+                    data.get("game_state", {}).get("board", [[]])[5][3] == 1):
+                    self.log_test("Multiplayer Moves - Valid move player 1", True, "Player 1 move executed correctly")
+                else:
+                    self.log_test("Multiplayer Moves - Valid move player 1", False, f"Move execution failed: {data}")
+            else:
+                self.log_test("Multiplayer Moves - Valid move player 1", False, f"HTTP {response.status_code}: {response.text}")
+        except Exception as e:
+            self.log_test("Multiplayer Moves - Valid move player 1", False, f"Error: {str(e)}")
+        
+        # Test case 2: Invalid move - wrong turn (player 1 tries to move again)
+        try:
+            move_data = {
+                "room_id": self.room_id,
+                "player_id": "test_player_online_1",
+                "column": 4
+            }
+            response = self.session.post(f"{BACKEND_URL}/multiplayer/move", json=move_data)
+            
+            if response.status_code == 400:
+                self.log_test("Multiplayer Moves - Wrong turn rejection", True, "Wrong turn correctly rejected")
+            else:
+                self.log_test("Multiplayer Moves - Wrong turn rejection", False, f"Expected 400, got {response.status_code}")
+        except Exception as e:
+            self.log_test("Multiplayer Moves - Wrong turn rejection", False, f"Error: {str(e)}")
+        
+        # Test case 3: Valid move by player 2
+        try:
+            move_data = {
+                "room_id": self.room_id,
+                "player_id": "test_player_online_2",
+                "column": 4
+            }
+            response = self.session.post(f"{BACKEND_URL}/multiplayer/move", json=move_data)
+            
+            if response.status_code == 200:
+                data = response.json()
+                if (data.get("success") and 
+                    data.get("game_state", {}).get("current_player") == 1 and
+                    data.get("game_state", {}).get("board", [[]])[5][4] == 2):
+                    self.log_test("Multiplayer Moves - Valid move player 2", True, "Player 2 move executed correctly")
+                else:
+                    self.log_test("Multiplayer Moves - Valid move player 2", False, f"Move execution failed: {data}")
+            else:
+                self.log_test("Multiplayer Moves - Valid move player 2", False, f"HTTP {response.status_code}: {response.text}")
+        except Exception as e:
+            self.log_test("Multiplayer Moves - Valid move player 2", False, f"Error: {str(e)}")
+        
+        # Test case 4: Invalid move - out of bounds
+        try:
+            move_data = {
+                "room_id": self.room_id,
+                "player_id": "test_player_online_1",
+                "column": 8  # Out of bounds
+            }
+            response = self.session.post(f"{BACKEND_URL}/multiplayer/move", json=move_data)
+            
+            if response.status_code == 400:
+                self.log_test("Multiplayer Moves - Out of bounds rejection", True, "Out of bounds move correctly rejected")
+            else:
+                self.log_test("Multiplayer Moves - Out of bounds rejection", False, f"Expected 400, got {response.status_code}")
+        except Exception as e:
+            self.log_test("Multiplayer Moves - Out of bounds rejection", False, f"Error: {str(e)}")
+        
+        # Test case 5: Test winning scenario
+        try:
+            # Set up a winning scenario by making several moves
+            winning_moves = [
+                ("test_player_online_1", 0),  # Player 1 column 0
+                ("test_player_online_2", 1),  # Player 2 column 1
+                ("test_player_online_1", 0),  # Player 1 column 0
+                ("test_player_online_2", 1),  # Player 2 column 1
+                ("test_player_online_1", 0),  # Player 1 column 0
+                ("test_player_online_2", 1),  # Player 2 column 1
+                ("test_player_online_1", 0),  # Player 1 column 0 - should win vertically
+            ]
+            
+            for player_id, column in winning_moves:
+                move_data = {
+                    "room_id": self.room_id,
+                    "player_id": player_id,
+                    "column": column
+                }
+                response = self.session.post(f"{BACKEND_URL}/multiplayer/move", json=move_data)
+                
+                if response.status_code == 200:
+                    data = response.json()
+                    if data.get("game_state", {}).get("game_over"):
+                        if data.get("game_state", {}).get("winner") == 1:
+                            self.log_test("Multiplayer Moves - Win detection", True, "Game over and winner correctly detected")
+                        else:
+                            self.log_test("Multiplayer Moves - Win detection", False, f"Winner detection failed: {data}")
+                        break
+                else:
+                    self.log_test("Multiplayer Moves - Win detection setup", False, f"Move failed during setup: {response.status_code}")
+                    break
+            else:
+                self.log_test("Multiplayer Moves - Win detection", False, "Game did not end as expected")
+                
+        except Exception as e:
+            self.log_test("Multiplayer Moves - Win detection", False, f"Error: {str(e)}")
+
+    def test_polling_game_state_polling(self):
+        """Test 10: Game State Polling Simulation"""
+        print("\n=== Testing Game State Polling Simulation ===")
+        
+        if not hasattr(self, 'room_id') or not self.room_id:
+            self.log_test("Game State Polling - Setup", False, "No room_id available from matchmaking test")
+            return
+        
+        # Test case 1: Rapid successive room state requests
+        try:
+            successful_requests = 0
+            for i in range(5):
+                response = self.session.get(f"{BACKEND_URL}/multiplayer/room/{self.room_id}")
+                if response.status_code == 200:
+                    successful_requests += 1
+                time.sleep(0.1)  # Small delay between requests
+            
+            if successful_requests == 5:
+                self.log_test("Game State Polling - Rapid requests", True, "All rapid polling requests successful")
+            else:
+                self.log_test("Game State Polling - Rapid requests", False, f"Only {successful_requests}/5 requests successful")
+        except Exception as e:
+            self.log_test("Game State Polling - Rapid requests", False, f"Error: {str(e)}")
+        
+        # Test case 2: Room state persistence after game over
+        try:
+            response = self.session.get(f"{BACKEND_URL}/multiplayer/room/{self.room_id}")
+            
+            if response.status_code == 200:
+                data = response.json()
+                if data.get("game_over"):
+                    self.log_test("Game State Polling - Game over persistence", True, "Game over state persists correctly")
+                else:
+                    self.log_test("Game State Polling - Game over persistence", False, "Game over state not persisting")
+            else:
+                self.log_test("Game State Polling - Game over persistence", False, f"HTTP {response.status_code}: {response.text}")
+        except Exception as e:
+            self.log_test("Game State Polling - Game over persistence", False, f"Error: {str(e)}")
+
+    def test_polling_player_disconnection(self):
+        """Test 11: Player Disconnection and Cleanup"""
+        print("\n=== Testing Player Disconnection and Cleanup ===")
+        
+        if not hasattr(self, 'room_id') or not self.room_id:
+            self.log_test("Player Disconnection - Setup", False, "No room_id available from matchmaking test")
+            return
+        
+        # Test case 1: Player leaving active game
+        try:
+            response = self.session.delete(f"{BACKEND_URL}/multiplayer/leave/{self.room_id}/test_player_online_1")
+            
+            if response.status_code == 200:
+                data = response.json()
+                if data.get("success"):
+                    self.log_test("Player Disconnection - Leave game", True, "Player successfully left the game")
+                else:
+                    self.log_test("Player Disconnection - Leave game", False, f"Leave game failed: {data}")
+            else:
+                self.log_test("Player Disconnection - Leave game", False, f"HTTP {response.status_code}: {response.text}")
+        except Exception as e:
+            self.log_test("Player Disconnection - Leave game", False, f"Error: {str(e)}")
+        
+        # Test case 2: Room cleanup after disconnection
+        try:
+            response = self.session.get(f"{BACKEND_URL}/multiplayer/room/{self.room_id}")
+            
+            if response.status_code == 404:
+                self.log_test("Player Disconnection - Room cleanup", True, "Room correctly cleaned up after player left")
+            else:
+                self.log_test("Player Disconnection - Room cleanup", False, f"Room still exists after cleanup: {response.status_code}")
+        except Exception as e:
+            self.log_test("Player Disconnection - Room cleanup", False, f"Error: {str(e)}")
+        
+        # Test case 3: Test removing player from waiting queue
+        try:
+            # First add a player to queue
+            player_data = {
+                "player_name": "TestPlayerQueue",
+                "player_id": "test_player_queue"
+            }
+            self.session.post(f"{BACKEND_URL}/multiplayer/join", json=player_data)
+            
+            # Then remove them
+            response = self.session.delete(f"{BACKEND_URL}/multiplayer/leave/dummy_room/test_player_queue")
+            
+            if response.status_code == 200:
+                # Check if player is no longer in queue
+                check_response = self.session.get(f"{BACKEND_URL}/multiplayer/check-match/test_player_queue")
+                if check_response.status_code == 200:
+                    data = check_response.json()
+                    if data.get("status") == "not_found":
+                        self.log_test("Player Disconnection - Queue removal", True, "Player correctly removed from waiting queue")
+                    else:
+                        self.log_test("Player Disconnection - Queue removal", False, f"Player still in queue: {data}")
+                else:
+                    self.log_test("Player Disconnection - Queue removal", False, "Could not verify queue removal")
+            else:
+                self.log_test("Player Disconnection - Queue removal", False, f"HTTP {response.status_code}: {response.text}")
+        except Exception as e:
+            self.log_test("Player Disconnection - Queue removal", False, f"Error: {str(e)}")
+
+    def test_polling_multiplayer_game_history(self):
+        """Test 12: Multiplayer Game History"""
+        print("\n=== Testing Multiplayer Game History ===")
+        
+        # Test case 1: Create a complete multiplayer game and verify history saving
+        try:
+            # Create new players for this test
+            player1_data = {
+                "player_name": "HistoryPlayer1",
+                "player_id": "test_history_player_1"
+            }
+            player2_data = {
+                "player_name": "HistoryPlayer2", 
+                "player_id": "test_history_player_2"
+            }
+            
+            # Join queue and get matched
+            self.session.post(f"{BACKEND_URL}/multiplayer/join", json=player1_data)
+            response = self.session.post(f"{BACKEND_URL}/multiplayer/join", json=player2_data)
+            
+            if response.status_code == 200:
+                data = response.json()
+                history_room_id = data.get("room_id")
+                
+                if history_room_id:
+                    # Play a quick game to completion
+                    winning_moves = [
+                        ("test_history_player_1", 0),
+                        ("test_history_player_2", 1),
+                        ("test_history_player_1", 0),
+                        ("test_history_player_2", 1),
+                        ("test_history_player_1", 0),
+                        ("test_history_player_2", 1),
+                        ("test_history_player_1", 0),  # Winning move
+                    ]
+                    
+                    for player_id, column in winning_moves:
+                        move_data = {
+                            "room_id": history_room_id,
+                            "player_id": player_id,
+                            "column": column
+                        }
+                        move_response = self.session.post(f"{BACKEND_URL}/multiplayer/move", json=move_data)
+                        
+                        if move_response.status_code == 200:
+                            move_data_response = move_response.json()
+                            if move_data_response.get("game_state", {}).get("game_over"):
+                                break
+                    
+                    # Wait a moment for history to be saved
+                    time.sleep(1)
+                    
+                    # Check history for both players
+                    history1_response = self.session.get(f"{BACKEND_URL}/history/test_history_player_1")
+                    history2_response = self.session.get(f"{BACKEND_URL}/history/test_history_player_2")
+                    
+                    if history1_response.status_code == 200 and history2_response.status_code == 200:
+                        history1_data = history1_response.json()
+                        history2_data = history2_response.json()
+                        
+                        # Check if both players have online game records
+                        player1_online_games = [game for game in history1_data if game.get("game_mode") == "online"]
+                        player2_online_games = [game for game in history2_data if game.get("game_mode") == "online"]
+                        
+                        if player1_online_games and player2_online_games:
+                            self.log_test("Multiplayer Game History - Dual perspective saving", True, "Online game history saved for both players")
+                        else:
+                            self.log_test("Multiplayer Game History - Dual perspective saving", False, f"History missing. P1: {len(player1_online_games)}, P2: {len(player2_online_games)}")
+                    else:
+                        self.log_test("Multiplayer Game History - Dual perspective saving", False, "Could not retrieve game history")
+                else:
+                    self.log_test("Multiplayer Game History - Setup", False, "Could not create game room for history test")
+            else:
+                self.log_test("Multiplayer Game History - Setup", False, "Could not match players for history test")
+                
+        except Exception as e:
+            self.log_test("Multiplayer Game History - Dual perspective saving", False, f"Error: {str(e)}")
+        
+        # Test case 2: Verify online game history retrieval
+        try:
+            response = self.session.get(f"{BACKEND_URL}/history/test_history_player_1")
+            
+            if response.status_code == 200:
+                data = response.json()
+                online_games = [game for game in data if game.get("game_mode") == "online"]
+                
+                if online_games:
+                    # Verify game structure
+                    game = online_games[0]
+                    if (game.get("player1_id") and game.get("player2_id") and 
+                        game.get("game_mode") == "online" and 
+                        game.get("winner") in ["player1", "player2", "draw"]):
+                        self.log_test("Multiplayer Game History - Online game structure", True, "Online game history has correct structure")
+                    else:
+                        self.log_test("Multiplayer Game History - Online game structure", False, f"Invalid game structure: {game}")
+                else:
+                    self.log_test("Multiplayer Game History - Online game retrieval", False, "No online games found in history")
+            else:
+                self.log_test("Multiplayer Game History - Online game retrieval", False, f"HTTP {response.status_code}: {response.text}")
+        except Exception as e:
+            self.log_test("Multiplayer Game History - Online game retrieval", False, f"Error: {str(e)}")
+
     def run_all_tests(self):
         """Run all backend tests"""
         print("🎮 Starting Connect 4 Backend Comprehensive Testing")
@@ -608,7 +1045,19 @@ class Connect4BackendTester:
         self.test_statistics_endpoints()
         self.test_game_history_endpoints()
         
-        # Run Socket.io tests
+        # Run NEW Polling-based Multiplayer tests (PRIORITY ORDER)
+        print("\n🎯 PRIORITY TESTING: NEW POLLING-BASED MULTIPLAYER SYSTEM")
+        print("=" * 60)
+        self.test_polling_multiplayer_matchmaking()      # Priority 1
+        self.test_polling_game_room_management()         # Priority 2
+        self.test_polling_multiplayer_moves()            # Priority 3
+        self.test_polling_game_state_polling()           # Priority 4
+        self.test_polling_player_disconnection()         # Priority 5
+        self.test_polling_multiplayer_game_history()     # Priority 6
+        
+        # Run Socket.io tests (legacy system)
+        print("\n⚠️  LEGACY SYSTEM: Socket.io Multiplayer (Known Issues)")
+        print("=" * 60)
         try:
             asyncio.run(self.test_socketio_multiplayer())
         except Exception as e:
