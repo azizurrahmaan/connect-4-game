@@ -438,6 +438,10 @@ async def get_player_stats(player_id: str):
         default_stats = GameStats(player_id=player_id)
         await db.game_stats.insert_one(default_stats.dict())
         return default_stats.dict()
+    
+    # Convert ObjectId to string for JSON serialization
+    if '_id' in stats:
+        stats['_id'] = str(stats['_id'])
     return stats
 
 @api_router.post("/stats/{player_id}")
