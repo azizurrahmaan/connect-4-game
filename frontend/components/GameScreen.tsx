@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -13,9 +13,10 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import GameBoard from './GameBoard';
 import { useGameStore } from '../hooks/useGameStore';
 import { Audio } from 'expo-av';
-import io from 'socket.io-client';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const { width: screenWidth } = Dimensions.get('window');
+const EXPO_PUBLIC_BACKEND_URL = process.env.EXPO_PUBLIC_BACKEND_URL;
 
 interface GameScreenProps {
   gameMode: 'local' | 'ai' | 'online';
@@ -37,35 +38,37 @@ const GameScreen: React.FC<GameScreenProps> = ({ gameMode, onBackToMenu }) => {
     aiDifficulty,
   } = useGameStore();
 
-  const [socket, setSocket] = useState<any>(null);
+  // Online multiplayer state
   const [roomId, setRoomId] = useState<string>('');
   const [playerNumber, setPlayerNumber] = useState<number>(1);
   const [opponentName, setOpponentName] = useState<string>('');
   const [isConnecting, setIsConnecting] = useState(false);
+  const [playerId, setPlayerId] = useState<string>('');
+  const [gameState, setGameState] = useState<any>(null);
+  
+  // Sound effects
   const [moveSound, setMoveSound] = useState<Audio.Sound | null>(null);
   const [winSound, setWinSound] = useState<Audio.Sound | null>(null);
 
+  // Animation
   const bounceAnim = new Animated.Value(1);
+  
+  // Polling refs
+  const pollingInterval = useRef<NodeJS.Timeout | null>(null);
+  const matchmakingInterval = useRef<NodeJS.Timeout | null>(null);
 
   // Initialize game and sounds
   useEffect(() => {
     initializeGame(gameMode);
+    initializePlayer();
     loadSounds();
 
     if (gameMode === 'online') {
-      setupSocketConnection();
+      setupOnlineMultiplayer();
     }
 
     return () => {
-      if (socket) {
-        socket.disconnect();
-      }
-      if (moveSound) {
-        moveSound.unloadAsync();
-      }
-      if (winSound) {
-        winSound.unloadAsync();
-      }
+      cleanup();
     };
   }, [gameMode]);
 
@@ -74,7 +77,7 @@ const GameScreen: React.FC<GameScreenProps> = ({ gameMode, onBackToMenu }) => {
     if (gameMode === 'ai' && currentPlayer === 2 && !gameOver && !isLoading) {
       const timer = setTimeout(() => {
         makeAIMove();
-      }, 1000); // Add delay for better UX
+      }, 1000);
       return () => clearTimeout(timer);
     }
   }, [currentPlayer, gameMode, gameOver, isLoading]);
@@ -86,72 +89,170 @@ const GameScreen: React.FC<GameScreenProps> = ({ gameMode, onBackToMenu }) => {
     }
   }, [gameOver, winner, winSound]);
 
+  const initializePlayer = async () => {
+    let id = await AsyncStorage.getItem('playerId');
+    if (!id) {
+      id = `player_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+      await AsyncStorage.setItem('playerId', id);
+    }
+    setPlayerId(id);
+  };
+
   const loadSounds = async () => {
     try {
-      const { sound: moveAudio } = await Audio.Sound.createAsync(
-        { uri: 'https://www.soundjay.com/misc/sounds/bell-ringing-05.wav' },
-        { shouldPlay: false }
-      );
-      const { sound: winAudio } = await Audio.Sound.createAsync(
-        { uri: 'https://www.soundjay.com/misc/sounds/success-1.wav' },
-        { shouldPlay: false }
-      );
-      setMoveSound(moveAudio);
-      setWinSound(winAudio);
+      // We'll create simple beep sounds using frequency instead of loading external files
+      // For now, we'll skip sound loading to avoid external dependencies
+      console.log('Sound loading skipped for demo');
     } catch (error) {
       console.log('Error loading sounds:', error);
     }
   };
 
-  const setupSocketConnection = () => {
+  const cleanup = () => {
+    if (pollingInterval.current) {
+      clearInterval(pollingInterval.current);
+    }
+    if (matchmakingInterval.current) {
+      clearInterval(matchmakingInterval.current);
+    }
+    if (moveSound) {
+      moveSound.unloadAsync();
+    }
+    if (winSound) {
+      winSound.unloadAsync();
+    }
+  };
+
+  const setupOnlineMultiplayer = async () => {
+    if (!playerId) {
+      setTimeout(setupOnlineMultiplayer, 100);
+      return;
+    }
+
     setIsConnecting(true);
-    const newSocket = io(process.env.EXPO_PUBLIC_BACKEND_URL?.replace('/api', '') || 'http://localhost:8001');
+    
+    try {
+      // Join matchmaking queue
+      const response = await fetch(`${EXPO_PUBLIC_BACKEND_URL}/multiplayer/join`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          player_id: playerId,
+          player_name: `Player_${playerId.slice(-6)}`,
+        }),
+      });
 
-    newSocket.on('connected', (data) => {
-      console.log('Connected to server:', data.sid);
-      newSocket.emit('join_game', { player_name: `Player_${Date.now()}` });
-    });
-
-    newSocket.on('waiting_for_opponent', () => {
-      console.log('Waiting for opponent...');
-    });
-
-    newSocket.on('game_found', (data) => {
-      setRoomId(data.room_id);
-      setPlayerNumber(data.player_number);
-      setOpponentName(data.opponent);
+      const data = await response.json();
+      
+      if (data.status === 'matched') {
+        // Matched immediately
+        setRoomId(data.room_id);
+        setPlayerNumber(data.player_number);
+        setOpponentName(data.opponent_name);
+        setIsConnecting(false);
+        startGamePolling(data.room_id);
+      } else if (data.status === 'waiting') {
+        // Start polling for match
+        startMatchmakingPolling();
+      }
+    } catch (error) {
+      console.error('Error joining multiplayer:', error);
+      Alert.alert('Connection Error', 'Failed to connect to multiplayer service.');
       setIsConnecting(false);
-    });
+    }
+  };
 
-    newSocket.on('game_state', (gameState) => {
-      // Update local game state with server data
-      useGameStore.getState().updateFromServer(gameState);
-    });
+  const startMatchmakingPolling = () => {
+    matchmakingInterval.current = setInterval(async () => {
+      try {
+        const response = await fetch(`${EXPO_PUBLIC_BACKEND_URL}/multiplayer/check-match/${playerId}`);
+        const data = await response.json();
+        
+        if (data.status === 'matched') {
+          if (matchmakingInterval.current) {
+            clearInterval(matchmakingInterval.current);
+          }
+          
+          setRoomId(data.room_id);
+          setPlayerNumber(data.player_number);
+          setOpponentName(data.opponent_name);
+          setIsConnecting(false);
+          startGamePolling(data.room_id);
+        }
+      } catch (error) {
+        console.error('Error checking match status:', error);
+      }
+    }, 2000);
+  };
 
-    newSocket.on('player_disconnected', () => {
-      Alert.alert('Opponent Disconnected', 'Your opponent has left the game.', [
-        { text: 'Back to Menu', onPress: onBackToMenu }
-      ]);
-    });
-
-    newSocket.on('error', (data) => {
-      Alert.alert('Error', data.message);
-    });
-
-    setSocket(newSocket);
+  const startGamePolling = (roomId: string) => {
+    pollingInterval.current = setInterval(async () => {
+      try {
+        const response = await fetch(`${EXPO_PUBLIC_BACKEND_URL}/multiplayer/room/${roomId}`);
+        
+        if (response.ok) {
+          const roomData = await response.json();
+          setGameState(roomData);
+          
+          // Update local game state based on server state
+          useGameStore.getState().updateFromServer(roomData);
+        } else if (response.status === 404) {
+          // Room not found, opponent might have left
+          if (pollingInterval.current) {
+            clearInterval(pollingInterval.current);
+          }
+          Alert.alert('Game Ended', 'Your opponent has left the game.', [
+            { text: 'Back to Menu', onPress: onBackToMenu }
+          ]);
+        }
+      } catch (error) {
+        console.error('Error polling game state:', error);
+      }
+    }, 1500);
   };
 
   const handleMove = useCallback(async (column: number) => {
     if (gameMode === 'online') {
-      // Send move to server
-      if (socket && roomId) {
-        socket.emit('make_move', { room_id: roomId, column });
+      // Online multiplayer move
+      if (!roomId || currentPlayer !== playerNumber) {
+        return;
+      }
+
+      try {
+        const response = await fetch(`${EXPO_PUBLIC_BACKEND_URL}/multiplayer/move`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            room_id: roomId,
+            player_id: playerId,
+            column,
+          }),
+        });
+
+        if (response.ok) {
+          const data = await response.json();
+          if (data.success) {
+            setGameState(data.game_state);
+            useGameStore.getState().updateFromServer(data.game_state);
+          }
+        } else {
+          const errorData = await response.json();
+          Alert.alert('Invalid Move', errorData.detail || 'Move not allowed');
+        }
+      } catch (error) {
+        console.error('Error making move:', error);
+        Alert.alert('Connection Error', 'Failed to make move');
       }
     } else {
       // Local or AI game
       const success = await makeMove(column);
       if (success && moveSound) {
-        moveSound.replayAsync();
+        // Play move sound if available
+        console.log('Move made successfully');
       }
     }
 
@@ -168,7 +269,7 @@ const GameScreen: React.FC<GameScreenProps> = ({ gameMode, onBackToMenu }) => {
         useNativeDriver: true,
       }),
     ]).start();
-  }, [gameMode, socket, roomId, makeMove, moveSound, bounceAnim]);
+  }, [gameMode, roomId, currentPlayer, playerNumber, playerId, makeMove, moveSound, bounceAnim]);
 
   const handleRestart = () => {
     Alert.alert(
@@ -179,10 +280,10 @@ const GameScreen: React.FC<GameScreenProps> = ({ gameMode, onBackToMenu }) => {
         { 
           text: 'Restart', 
           onPress: () => {
+            cleanup();
             resetGame();
-            if (gameMode === 'online' && socket) {
-              socket.emit('join_game', { player_name: `Player_${Date.now()}` });
-              setIsConnecting(true);
+            if (gameMode === 'online') {
+              setupOnlineMultiplayer();
             }
           }
         }
@@ -190,12 +291,23 @@ const GameScreen: React.FC<GameScreenProps> = ({ gameMode, onBackToMenu }) => {
     );
   };
 
+  const handleBackToMenu = () => {
+    if (gameMode === 'online' && roomId) {
+      // Leave the multiplayer game
+      fetch(`${EXPO_PUBLIC_BACKEND_URL}/multiplayer/leave/${roomId}/${playerId}`, {
+        method: 'DELETE',
+      });
+    }
+    cleanup();
+    onBackToMenu();
+  };
+
   const handleDifficultyChange = (difficulty: 'easy' | 'medium' | 'hard') => {
     setAIDifficulty(difficulty);
   };
 
   const getStatusText = () => {
-    if (isConnecting) return 'Connecting to game...';
+    if (isConnecting) return 'Finding opponent...';
     if (gameMode === 'online' && !roomId) return 'Waiting for opponent...';
     if (gameOver) {
       if (winner === null) return 'Game Draw!';
@@ -229,7 +341,7 @@ const GameScreen: React.FC<GameScreenProps> = ({ gameMode, onBackToMenu }) => {
       <View style={styles.header}>
         <TouchableOpacity
           style={styles.backButton}
-          onPress={onBackToMenu}
+          onPress={handleBackToMenu}
         >
           <Text style={styles.backButtonText}>← Back</Text>
         </TouchableOpacity>
@@ -238,6 +350,9 @@ const GameScreen: React.FC<GameScreenProps> = ({ gameMode, onBackToMenu }) => {
           <Text style={[styles.statusText, { color: getStatusColor() }]}>
             {getStatusText()}
           </Text>
+          {gameMode === 'online' && opponentName && (
+            <Text style={styles.opponentText}>vs {opponentName}</Text>
+          )}
         </View>
 
         <TouchableOpacity
@@ -327,6 +442,11 @@ const styles = StyleSheet.create({
   statusText: {
     fontSize: 18,
     fontWeight: 'bold',
+  },
+  opponentText: {
+    fontSize: 12,
+    color: '#8892b0',
+    marginTop: 2,
   },
   restartButton: {
     padding: 8,

@@ -1,4 +1,4 @@
-from fastapi import FastAPI, APIRouter
+from fastapi import FastAPI, APIRouter, HTTPException
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -8,8 +8,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 from typing import List, Optional, Dict, Any
 import uuid
-from datetime import datetime
-import socketio
+from datetime import datetime, timedelta
 import asyncio
 import json
 import random
@@ -22,23 +21,16 @@ mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
 
-# Create Socket.IO server
-sio = socketio.AsyncServer(
-    async_mode='asgi',
-    cors_allowed_origins="*",
-    logger=True,
-    engineio_logger=True
-)
-
 # Create the main app
 app = FastAPI()
 
 # Create a router with the /api prefix
 api_router = APIRouter(prefix="/api")
 
-# Game state storage
+# In-memory storage for multiplayer games (in production, use Redis or similar)
 game_rooms = {}
 waiting_players = []
+player_sessions = {}  # Track active player sessions
 
 # AI difficulty levels
 AI_DIFFICULTIES = {
@@ -76,6 +68,29 @@ class GameMove(BaseModel):
     column: int
     row: int
     timestamp: datetime = Field(default_factory=datetime.utcnow)
+
+class PlayerJoinRequest(BaseModel):
+    player_name: str
+    player_id: str
+
+class GameMoveRequest(BaseModel):
+    room_id: str
+    player_id: str
+    column: int
+
+class GameRoom(BaseModel):
+    id: str
+    player1_id: str
+    player2_id: Optional[str] = None
+    player1_name: str
+    player2_name: Optional[str] = None
+    board: List[List[int]] = Field(default_factory=lambda: [[0 for _ in range(7)] for _ in range(6)])
+    current_player: int = 1
+    winner: Optional[int] = None
+    game_over: bool = False
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    last_activity: datetime = Field(default_factory=datetime.utcnow)
 
 # AI Logic
 def evaluate_board(board, player):
@@ -237,144 +252,200 @@ def is_board_full(board):
     """Check if the board is full"""
     return all(board[0][col] != 0 for col in range(7))
 
-# Socket.IO event handlers
-@sio.event
-async def connect(sid, environ):
-    """Handle client connection"""
-    print(f"Client {sid} connected")
-    await sio.emit('connected', {'sid': sid}, room=sid)
-
-@sio.event
-async def disconnect(sid):
-    """Handle client disconnection"""
-    print(f"Client {sid} disconnected")
-    
-    # Remove from waiting players
-    global waiting_players
-    waiting_players = [p for p in waiting_players if p['sid'] != sid]
-    
-    # Handle game room cleanup
+async def cleanup_old_rooms():
+    """Cleanup old game rooms and inactive players"""
+    current_time = datetime.utcnow()
     rooms_to_remove = []
+    
     for room_id, room in game_rooms.items():
-        if sid in [room.get('player1_sid'), room.get('player2_sid')]:
-            # Notify other player
-            other_sid = room.get('player2_sid') if room.get('player1_sid') == sid else room.get('player1_sid')
-            if other_sid:
-                await sio.emit('player_disconnected', room=other_sid)
+        # Remove rooms older than 30 minutes
+        if current_time - room['last_activity'] > timedelta(minutes=30):
             rooms_to_remove.append(room_id)
     
     for room_id in rooms_to_remove:
         del game_rooms[room_id]
+    
+    # Cleanup waiting players older than 5 minutes
+    global waiting_players
+    waiting_players = [
+        player for player in waiting_players
+        if current_time - player['timestamp'] < timedelta(minutes=5)
+    ]
 
-@sio.event
-async def join_game(sid, data):
-    """Handle player joining a game"""
-    player_name = data.get('player_name', f'Player_{sid[:6]}')
+# Multiplayer API Endpoints
+@api_router.post("/multiplayer/join")
+async def join_multiplayer_queue(request: PlayerJoinRequest):
+    """Join the multiplayer matchmaking queue"""
+    await cleanup_old_rooms()
     
-    # Add to waiting players
-    waiting_players.append({
-        'sid': sid,
-        'name': player_name,
+    player_info = {
+        'player_id': request.player_id,
+        'player_name': request.player_name,
         'timestamp': datetime.utcnow()
-    })
+    }
     
-    # Try to match players
+    # Remove player if already in queue
+    global waiting_players
+    waiting_players = [p for p in waiting_players if p['player_id'] != request.player_id]
+    
+    # Add to queue
+    waiting_players.append(player_info)
+    
+    # Try to match with another player
     if len(waiting_players) >= 2:
         player1 = waiting_players.pop(0)
         player2 = waiting_players.pop(0)
         
         room_id = str(uuid.uuid4())
-        game_rooms[room_id] = {
-            'id': room_id,
-            'player1_sid': player1['sid'],
-            'player2_sid': player2['sid'],
-            'player1_name': player1['name'],
-            'player2_name': player2['name'],
-            'board': [[0 for _ in range(7)] for _ in range(6)],
-            'current_player': 1,
-            'game_started': True,
-            'created_at': datetime.utcnow()
+        room = GameRoom(
+            id=room_id,
+            player1_id=player1['player_id'],
+            player2_id=player2['player_id'],
+            player1_name=player1['player_name'],
+            player2_name=player2['player_name']
+        )
+        
+        game_rooms[room_id] = room.dict()
+        
+        return {
+            "status": "matched",
+            "room_id": room_id,
+            "opponent_name": player2['player_name'],
+            "player_number": 1
         }
-        
-        # Join both players to the room
-        await sio.enter_room(player1['sid'], room_id)
-        await sio.enter_room(player2['sid'], room_id)
-        
-        # Notify players
-        await sio.emit('game_found', {
-            'room_id': room_id,
-            'opponent': player2['name'],
-            'player_number': 1
-        }, room=player1['sid'])
-        
-        await sio.emit('game_found', {
-            'room_id': room_id,
-            'opponent': player1['name'],
-            'player_number': 2
-        }, room=player2['sid'])
-        
-        await sio.emit('game_state', game_rooms[room_id], room=room_id)
     else:
-        await sio.emit('waiting_for_opponent', room=sid)
+        return {"status": "waiting", "queue_position": len(waiting_players)}
 
-@sio.event
-async def make_move(sid, data):
-    """Handle player making a move"""
-    room_id = data.get('room_id')
-    column = data.get('column')
+@api_router.get("/multiplayer/check-match/{player_id}")
+async def check_match_status(player_id: str):
+    """Check if player has been matched"""
+    await cleanup_old_rooms()
     
+    # Check if player is in an active game
+    for room_id, room in game_rooms.items():
+        if room['player1_id'] == player_id:
+            return {
+                "status": "matched",
+                "room_id": room_id,
+                "opponent_name": room.get('player2_name', 'Unknown'),
+                "player_number": 1
+            }
+        elif room['player2_id'] == player_id:
+            return {
+                "status": "matched", 
+                "room_id": room_id,
+                "opponent_name": room.get('player1_name', 'Unknown'),
+                "player_number": 2
+            }
+    
+    # Check queue position
+    for i, player in enumerate(waiting_players):
+        if player['player_id'] == player_id:
+            return {"status": "waiting", "queue_position": i + 1}
+    
+    return {"status": "not_found"}
+
+@api_router.get("/multiplayer/room/{room_id}")
+async def get_room_state(room_id: str):
+    """Get current game room state"""
     if room_id not in game_rooms:
-        await sio.emit('error', {'message': 'Game room not found'}, room=sid)
-        return
+        raise HTTPException(status_code=404, detail="Room not found")
     
     room = game_rooms[room_id]
+    room['last_activity'] = datetime.utcnow()
+    return room
+
+@api_router.post("/multiplayer/move")
+async def make_multiplayer_move(request: GameMoveRequest):
+    """Make a move in multiplayer game"""
+    if request.room_id not in game_rooms:
+        raise HTTPException(status_code=404, detail="Room not found")
     
-    # Validate it's the player's turn
-    player_number = 1 if room['player1_sid'] == sid else 2
+    room = game_rooms[request.room_id]
+    
+    # Validate player turn
+    player_number = 1 if room['player1_id'] == request.player_id else 2
     if room['current_player'] != player_number:
-        await sio.emit('error', {'message': 'Not your turn'}, room=sid)
-        return
+        raise HTTPException(status_code=400, detail="Not your turn")
     
     # Validate move
-    if column < 0 or column >= 7 or room['board'][0][column] != 0:
-        await sio.emit('error', {'message': 'Invalid move'}, room=sid)
-        return
+    if request.column < 0 or request.column >= 7 or room['board'][0][request.column] != 0:
+        raise HTTPException(status_code=400, detail="Invalid move")
     
     # Make the move
-    row = get_next_open_row(room['board'], column)
-    if row is not None:
-        room['board'][row][column] = player_number
-        
-        # Check for winner
-        winner = check_winner(room['board'])
-        game_over = winner is not None or is_board_full(room['board'])
-        
-        if game_over:
-            room['winner'] = winner
-            room['game_over'] = True
-        else:
-            room['current_player'] = 2 if player_number == 1 else 1
-        
-        # Emit updated game state
-        await sio.emit('game_state', room, room=room_id)
-        
-        if game_over:
-            # Save game to history
-            await save_game_history(room)
-
-async def save_game_history(room):
-    """Save completed game to history"""
-    game_history = GameHistory(
-        player1_id=room['player1_sid'],
-        player2_id=room['player2_sid'],
-        game_mode='online',
-        winner=f"player{room.get('winner', '')}" if room.get('winner') else 'draw',
-        game_duration=0.0  # Calculate based on timestamps
-    )
+    row = get_next_open_row(room['board'], request.column)
+    if row is None:
+        raise HTTPException(status_code=400, detail="Column is full")
     
-    await db.game_history.insert_one(game_history.dict())
+    room['board'][row][request.column] = player_number
+    
+    # Check for winner
+    winner = check_winner(room['board'])
+    game_over = winner is not None or is_board_full(room['board'])
+    
+    if game_over:
+        room['winner'] = winner
+        room['game_over'] = True
+    else:
+        room['current_player'] = 2 if player_number == 1 else 1
+    
+    room['last_activity'] = datetime.utcnow()
+    room['updated_at'] = datetime.utcnow()
+    
+    # Save game to history if completed
+    if game_over:
+        await save_multiplayer_game_history(room)
+    
+    return {"success": True, "game_state": room}
 
-# API Routes
+@api_router.delete("/multiplayer/leave/{room_id}/{player_id}")
+async def leave_multiplayer_game(room_id: str, player_id: str):
+    """Leave multiplayer game"""
+    if room_id in game_rooms:
+        del game_rooms[room_id]
+    
+    # Remove from waiting queue
+    global waiting_players
+    waiting_players = [p for p in waiting_players if p['player_id'] != player_id]
+    
+    return {"success": True}
+
+async def save_multiplayer_game_history(room):
+    """Save completed multiplayer game to history"""
+    winner_str = None
+    if room.get('winner'):
+        winner_str = "player1" if room['winner'] == 1 else "player2"
+    else:
+        winner_str = "draw"
+    
+    # Save for player 1
+    game_history1 = GameHistory(
+        player1_id=room['player1_id'],
+        player2_id=room['player2_id'],
+        game_mode='online',
+        winner=winner_str,
+        game_duration=0.0
+    )
+    await db.game_history.insert_one(game_history1.dict())
+    
+    # Save for player 2 (with swapped perspective)
+    if room['player2_id']:
+        winner_str_p2 = None
+        if room.get('winner'):
+            winner_str_p2 = "player1" if room['winner'] == 2 else "player2"  # Swap perspective
+        else:
+            winner_str_p2 = "draw"
+            
+        game_history2 = GameHistory(
+            player1_id=room['player2_id'],
+            player2_id=room['player1_id'],
+            game_mode='online',
+            winner=winner_str_p2,
+            game_duration=0.0
+        )
+        await db.game_history.insert_one(game_history2.dict())
+
+# Original API Routes
 @api_router.get("/")
 async def root():
     return {"message": "Connect 4 Game API"}
@@ -492,9 +563,6 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Mount Socket.IO - Replace the main app with socket app
-app = socketio.ASGIApp(sio, app)
-
 # Configure logging
 logging.basicConfig(
     level=logging.INFO,
@@ -502,7 +570,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-@sio.on("shutdown")
+@app.on_event("shutdown")
 async def shutdown_db_client():
     client.close()
 
