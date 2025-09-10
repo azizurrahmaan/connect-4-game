@@ -484,9 +484,6 @@ async def save_game(game_data: dict):
 # Include the router in the main app
 app.include_router(api_router)
 
-# Mount Socket.IO
-socket_app = socketio.ASGIApp(sio, app)
-
 app.add_middleware(
     CORSMiddleware,
     allow_credentials=True,
@@ -495,6 +492,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Mount Socket.IO - Replace the main app with socket app
+app = socketio.ASGIApp(sio, app)
+
 # Configure logging
 logging.basicConfig(
     level=logging.INFO,
@@ -502,10 +502,10 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-@app.on_event("shutdown")
+@sio.on("shutdown")
 async def shutdown_db_client():
     client.close()
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(socket_app, host="0.0.0.0", port=8001)
+    uvicorn.run(app, host="0.0.0.0", port=8001)
